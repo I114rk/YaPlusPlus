@@ -1,0 +1,15 @@
+{
+  "grammars": [
+    {
+      "name": "yaplusplus",
+      "camelcase": "YaPlusPlus",
+      "scope": "source.yaplusplus",
+      "path": ".",
+      "file-types": ["ya"]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "links": { "repository": "https://github.com/I114rk/YaPlusPlus" }
+  }
+}
