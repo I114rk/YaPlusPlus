@@ -1,0 +1,25 @@
+id = "yaplusplus"
+name = "Ya++"
+version = "0.1.0"
+schema_version = 1
+authors = ["I114rk"]
+description = "Ya++ syntax highlighting, outline and language server."
+repository = "https://github.com/I114rk/YaPlusPlus"
+languages = ["languages/yaplusplus"]
+snippets = "./snippets/ya++.json"
+
+[lib]
+kind = "Rust"
+version = "0.7.0"
+
+[grammars.yaplusplus]
+repository = "https://github.com/I114rk/YaPlusPlus"
+rev = "aa1995463993c7195c27d4b1b735ea50f11f2efc"
+path = "tree-sitter-yaplusplus"
+
+[language_servers.yaplusplus]
+name = "Ya++ LSP"
+languages = ["Ya++"]
+
+[language_servers.yaplusplus.language_ids]
+"Ya++" = "yaplusplus"

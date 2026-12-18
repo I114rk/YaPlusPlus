@@ -1,0 +1,9 @@
+/target/
+/editors/zed/target/
+/editors/zed/extension.wasm
+/editors/zed/grammars/
+/tree-sitter-yaplusplus/.tree-sitter/
+/dist/
+/bin/
+**/bin/*.exe
+*.pdb

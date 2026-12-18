@@ -1,0 +1,10 @@
+using System;
+
+var names = args();
+if (names.Length == 0) {
+    Console.WriteLine("Привет, Ya++!");
+} else {
+    for name in names {
+        Console.WriteLine("Привет, " + name + "!");
+    }
+}

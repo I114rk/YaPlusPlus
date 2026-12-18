@@ -1,0 +1,18 @@
+using System;
+
+fn calculate(a, op, b) {
+    if (op == "+") { return a + b; }
+    if (op == "-") { return a - b; }
+    if (op == "*") { return a * b; }
+    if (op == "/") {
+        if (b == 0) { return "На ноль делить нельзя"; }
+        return a / b;
+    }
+    if (op == "^") { return Math.Pow(a, b); }
+    return "Неизвестная операция";
+}
+
+var a = number(input("Первое число: "));
+var op = input("Операция (+, -, *, /, ^): ");
+var b = number(input("Второе число: "));
+Console.WriteLine("Результат:", calculate(a, op, b));
