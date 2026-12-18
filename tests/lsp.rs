@@ -63,7 +63,11 @@ fn editor_session_with_utf16_diagnostics_and_live_edits() {
     send(request(2, "textDocument/completion", 8));
     let response = read();
     let completions = response["result"].as_array().unwrap();
-    assert!(completions.iter().any(|c| c["label"] == "WriteLine"));
+    let write = completions
+        .iter()
+        .find(|c| c["label"] == "WriteLine")
+        .unwrap();
+    assert!(write.get("additionalTextEdits").is_none());
     assert!(!completions.iter().any(|c| c["label"] == "Sqrt"));
     send(request(3, "textDocument/hover", 9));
     assert!(
@@ -76,6 +80,46 @@ fn editor_session_with_utf16_diagnostics_and_live_edits() {
     assert_eq!(
         read()["result"]["range"]["start"],
         json!({"line":1, "character":3})
+    );
+    for (text, line, character, label, expected) in [
+        ("console", 0, 7, "Console", "using System;\nConsole"),
+        ("console.w", 0, 9, "WriteLine", "using System;\nConsole"),
+        (
+            "// using System;\r\nMath.",
+            1,
+            5,
+            "Abs",
+            "using System;\r\n",
+        ),
+        ("using System.IO;\nCon", 1, 3, "Console", "using System;\n"),
+        ("using System;\nFile.", 1, 5, "Exists", "using System.IO;\n"),
+    ] {
+        send(json!({"method":"textDocument/didChange","params":{
+            "textDocument":doc, "contentChanges":[{"text":text}]
+        }}));
+        assert_eq!(read()["method"], "textDocument/publishDiagnostics");
+        send(json!({"id":10,"method":"textDocument/completion","params":{
+            "textDocument":doc,"position":{"line":line,"character":character}
+        }}));
+        let response = read();
+        let item = response["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["label"] == label)
+            .unwrap();
+        let edit = item
+            .get("textEdit")
+            .unwrap_or(&item["additionalTextEdits"][0]);
+        assert_eq!(edit["newText"], expected);
+        assert_eq!(edit["range"]["start"], json!({"line":0,"character":0}));
+    }
+    send(json!({"id":11,"method":"textDocument/codeAction","params":{
+        "textDocument":doc,"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":1}}
+    }}));
+    assert_eq!(
+        read()["result"][0]["edit"]["changes"]["file:///test.ya"][0]["newText"],
+        "using System.IO;\n"
     );
     send(json!({"method":"textDocument/didClose","params":{"textDocument":doc}}));
     assert_eq!(read()["params"]["diagnostics"], json!([]));

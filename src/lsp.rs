@@ -138,10 +138,7 @@ fn declare(scope: &mut Symbols, token: &Token, detail: String, kind: u8) {
 
 // Only lexical tokens are needed here, so completion works even while the
 // cursor is after a dot or inside an unfinished expression.
-fn visible_symbols(text: &str, cursor: Pos) -> Symbols {
-    let Ok(tokens) = lexer::scan(text) else {
-        return Symbols::new();
-    };
+fn visible_symbols(tokens: &[Token], cursor: Pos) -> Symbols {
     let mut scopes = vec![Symbols::new()];
     let mut pending = Symbols::new();
     for (i, pair) in tokens.windows(2).enumerate() {
@@ -205,6 +202,94 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+const NAMESPACES: [(&str, &str); 3] = [
+    ("Console", "System"),
+    ("Math", "System"),
+    ("File", "System.IO"),
+];
+
+fn namespace(name: &str) -> Option<(&'static str, &'static str)> {
+    NAMESPACES
+        .into_iter()
+        .find(|(ns, _)| ns.eq_ignore_ascii_case(name))
+}
+
+fn has_import(tokens: &[Token], module: &str) -> bool {
+    tokens.iter().enumerate().any(|(i, token)| {
+        if token.symbol() != "using" {
+            return false;
+        }
+        let mut path = tokens[i + 1..].iter().map(Token::symbol);
+        for (index, part) in module.split('.').enumerate() {
+            if index > 0 && path.next() != Some(".") {
+                return false;
+            }
+            if path.next() != Some(part) {
+                return false;
+            }
+        }
+        path.next() != Some(".")
+    })
+}
+
+fn import_text(text: &str, module: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    format!("using {module};{newline}")
+}
+
+fn import_edit(text: &str, module: &str) -> Value {
+    let column = if text.starts_with('\u{feff}') { 2 } else { 1 };
+    json!({"range":range(text, Pos {line:1, column}, 0), "newText":import_text(text,module)})
+}
+
+// Correct a lowercase receiver and insert its import together. Combining edits
+// at column zero avoids overlapping ranges in editors that apply them in order.
+fn receiver_edits(text: &str, tokens: &[Token], name: &str, pos: Pos) -> Vec<Value> {
+    let Some((canonical, module)) = namespace(name) else {
+        return vec![];
+    };
+    let missing = !has_import(tokens, module);
+    let mut edits = Vec::new();
+    if name != canonical {
+        let replacement = if missing && pos.line == 1 && pos.column == 1 {
+            format!("{}{canonical}", import_text(text, module))
+        } else {
+            canonical.to_owned()
+        };
+        edits.push(json!({"range":range(text,pos,name.len()), "newText":replacement}));
+    }
+    if missing && (name == canonical || pos.line != 1 || pos.column != 1) {
+        edits.push(import_edit(text, module));
+    }
+    edits
+}
+
+fn import_actions(uri: &str, text: &str, selection: &Value) -> Value {
+    let row = selection["start"]["line"].as_u64().unwrap_or_default() as usize + 1;
+    let tokens = lexer::scan(text).unwrap_or_default();
+    let mut actions = Vec::new();
+    for pair in tokens.windows(2) {
+        let token = &pair[0];
+        if token.pos.line != row || pair[1].symbol() != "." {
+            continue;
+        }
+        let Some((name, module)) = namespace(token.symbol()) else {
+            continue;
+        };
+        let edits = receiver_edits(text, &tokens, token.symbol(), token.pos);
+        if !edits.is_empty() {
+            let title = if has_import(&tokens, module) {
+                format!("Исправить имя на {name}")
+            } else {
+                format!("Добавить using {module}; для {name}")
+            };
+            actions.push(json!({"title":title,"kind":"quickfix",
+                "edit":{"changes":{(uri):edits}}}));
+        }
+    }
+    Value::Array(actions)
+}
+
 fn lookup(method: &str, uri: &str, text: &str, position: &Value) -> Value {
     let row = position["line"].as_u64().unwrap_or_default() as usize;
     let units = position["character"].as_u64().unwrap_or_default() as usize;
@@ -222,19 +307,35 @@ fn lookup(method: &str, uri: &str, text: &str, position: &Value) -> Value {
         line: row + 1,
         column: left.chars().count() + 1,
     };
-    let symbols = visible_symbols(text, cursor);
-    let prefix = left
-        .trim_end_matches(word_char)
+    let tokens = lexer::scan(text).unwrap_or_default();
+    let symbols = visible_symbols(&tokens, cursor);
+    let before_word = left.trim_end_matches(word_char);
+    let receiver = before_word
         .strip_suffix('.')
         .map(|s| s.rsplit(|c| !word_char(c)).next().unwrap_or(""));
+    let prefix = receiver.map(|name| namespace(name).map_or(name, |(canonical, _)| canonical));
     if method == "textDocument/completion" {
         let mut items = vec![];
         if prefix.is_none() {
             for kw in KEYWORDS {
                 items.push(json!({"label":kw, "kind":14}));
             }
-            for ns in ["System", "Console", "Math", "File"] {
-                items.push(json!({"label":ns, "kind":9}));
+            items.push(json!({"label":"System", "kind":9}));
+            for (ns, module) in NAMESPACES {
+                let mut item = json!({"label":ns, "kind":9});
+                if !has_import(&tokens, module) {
+                    item["detail"] = json!(format!("using {module};"));
+                    if row == 0 && before_word.is_empty() {
+                        item["filterText"] = json!(ns);
+                        item["textEdit"] = json!({
+                            "range":range(text,Pos{line:1,column:1},cursor.column-1),
+                            "newText":format!("{}{ns}", import_text(text,module))
+                        });
+                    } else {
+                        item["additionalTextEdits"] = json!([import_edit(text, module)]);
+                    }
+                }
+                items.push(item);
             }
             for (name, symbol) in symbols {
                 items.push(json!({"label":name,"kind":symbol.kind,"detail":symbol.detail}));
@@ -244,13 +345,31 @@ fn lookup(method: &str, uri: &str, text: &str, position: &Value) -> Value {
         } else if !matches!(prefix, Some("Console" | "Math" | "File")) {
             items.push(json!({"label":"Length","kind":10,"detail":"Длина строки или списка"}));
         }
+        let edits = receiver
+            .map(|name| {
+                receiver_edits(
+                    text,
+                    &tokens,
+                    name,
+                    Pos {
+                        line: row + 1,
+                        column: before_word.chars().count() - name.chars().count(),
+                    },
+                )
+            })
+            .unwrap_or_default();
         for (signature, doc) in SIGNATURES {
             let name = signature.split('(').next().unwrap();
             let (ns, label) = name
                 .split_once('.')
                 .map_or((None, name), |(ns, s)| (Some(ns), s));
             if ns == prefix {
-                items.push(json!({"label":label,"kind":3,"detail":signature,"documentation":doc}));
+                let mut item =
+                    json!({"label":label,"kind":3,"detail":signature,"documentation":doc});
+                if !edits.is_empty() {
+                    item["additionalTextEdits"] = json!(edits);
+                }
+                items.push(item);
             }
         }
         return Value::Array(items);
@@ -303,7 +422,7 @@ pub fn serve() -> io::Result<()> {
                     "positionEncoding":"utf-16",
                     "textDocumentSync":{"openClose":true,"change":1},
                     "completionProvider":{"triggerCharacters":["."]},
-                    "hoverProvider":true,"definitionProvider":true
+                    "hoverProvider":true,"definitionProvider":true,"codeActionProvider":true
                 }
             }),
             "shutdown" => {
@@ -332,6 +451,9 @@ pub fn serve() -> io::Result<()> {
                 )?;
                 continue;
             }
+            "textDocument/codeAction" if !shutdown => files.get(uri).map_or(Value::Null, |text| {
+                import_actions(uri, text, &params["range"])
+            }),
             "textDocument/completion" | "textDocument/hover" | "textDocument/definition"
                 if !shutdown =>
             {
