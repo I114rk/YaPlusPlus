@@ -13,4 +13,3 @@ fn fibonacci(n) {
 }
 
 print(fibonacci(10))
-Console.WriteLine("Hello")
